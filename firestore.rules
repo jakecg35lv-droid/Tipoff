@@ -205,6 +205,12 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // ── Tipoff Trivia: Daily score distribution, written only by the dailyStats function ──
+    match /dailyStats/{id} {
+      allow read: if true;
+      allow write: if false;
+    }
+
     // ── Tipoff Trivia: one HS Daily per signed-in player (same rules as dailyPlays) ──
     match /hsDailyPlays/{playId} {
       allow read: if request.auth != null && playId.matches(request.auth.uid + '_.*');

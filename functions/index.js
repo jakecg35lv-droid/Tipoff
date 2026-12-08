@@ -3243,3 +3243,4 @@ exports.onFeedbackCreated = onDocumentCreated(
 
 // Tipoff Trivia: Stripe webhook → Unlimited entitlements (see stripe.js)
 Object.assign(exports, require('./stripe'));
+Object.assign(exports, require('./dailystats'));
