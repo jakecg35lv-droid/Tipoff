@@ -5966,6 +5966,109 @@ function openTournamentSelector() {
   modal.style.display = 'flex';
 }
 
+/* ══════════════════════════════════════════════════════════
+   IS THE TOURNAMENT OVER?
+   ══════════════════════════════════════════════════════════
+   The banner read "Underway" from the moment an event started and
+   never stopped. Feast Week finished on 28 November and was still
+   calling itself live in December, because the only date any
+   tournament carried was startMs — there was no endMs anywhere in
+   the file, so "has it started" was the only question the app could
+   answer.
+
+   Two sources are used, and they check each other:
+
+     the SCHEDULE  — when the event was always going to end
+     the GAMES     — whether every game we know about has finished
+
+   Neither alone is enough. The schedule alone would declare an event
+   over while a final was still being played after a weather delay.
+   The games alone would declare it over at 2am on the second night,
+   when everything played so far is complete and tomorrow's fixtures
+   have not been written yet. Requiring both is what makes this safe
+   to show without a human confirming it.                           */
+
+//  End date, derived from the display string when it is parseable.
+//  `dates` is authored for humans ("Nov 23–28, 2026"), but it is the
+//  only place the end of an event is recorded, so it is parsed here
+//  rather than duplicated into a second field that can drift.
+//  Returns null when the string is vague ("Mar 2027") — and a null
+//  end means this never claims an event is finished, which is the
+//  right way to be wrong.
+function tournamentEndMs(t) {
+  if (!t) return null;
+  if (t.endMs) return t.endMs;
+  const str = String(t.dates || '');
+
+  //  "Nov 23–25, 2026" / "Nov 23-25, 2026"  → the 25th
+  //  "Mar 16 – Apr 5, 2027"                 → 5 April
+  //  "Dec 8, 2026"                          → a single day
+  const MON = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+  const year = (str.match(/\b(20\d\d)\b/) || [])[1];
+  if (!year) return null;
+
+  //  Cross-month range first, because the single-month pattern would
+  //  otherwise match its opening half and return the wrong day.
+  let m = str.match(/([A-Za-z]{3})[a-z]*\s+\d{1,2}\s*[–-]\s*([A-Za-z]{3})[a-z]*\s+(\d{1,2})/);
+  if (m && MON[m[2].toLowerCase()] != null) {
+    return new Date(+year, MON[m[2].toLowerCase()], +m[3], 23, 59, 59).getTime();
+  }
+  m = str.match(/([A-Za-z]{3})[a-z]*\s+(\d{1,2})\s*[–-]\s*(\d{1,2})/);
+  if (m && MON[m[1].toLowerCase()] != null) {
+    return new Date(+year, MON[m[1].toLowerCase()], +m[3], 23, 59, 59).getTime();
+  }
+  m = str.match(/([A-Za-z]{3})[a-z]*\s+(\d{1,2})\s*,/);
+  if (m && MON[m[1].toLowerCase()] != null) {
+    return new Date(+year, MON[m[1].toLowerCase()], +m[2], 23, 59, 59).getTime();
+  }
+  return null;
+}
+
+/*  Grace after the scheduled end before anything is called final.
+    A late tip on the last night finishes after midnight, and an
+    event that declared itself over while the championship was still
+    being played would be worse than one that took a few hours to
+    notice.                                                        */
+const TOURN_END_GRACE_MS = 8 * 60 * 60 * 1000;
+
+//  { state, label } where state is upcoming | underway | finishing |
+//  final | unknown. Pure: no writes, safe to call from any renderer.
+function tournamentStatus(t) {
+  if (!t) return { state: 'unknown', label: '' };
+  const now = Date.now();
+
+  if (t.startMs && now < t.startMs) {
+    const away = _tournDaysAway(t.startMs);
+    return { state: 'upcoming', label: away || 'Upcoming' };
+  }
+
+  const endMs = tournamentEndMs(t);
+  const pastEnd = endMs != null && now > endMs + TOURN_END_GRACE_MS;
+
+  //  What the feed knows. An event with no game documents at all
+  //  tells us nothing, so it cannot contribute to a final call.
+  let known = 0, unfinished = 0;
+  try {
+    const live = (typeof _liveGames === 'object' && _liveGames) || {};
+    Object.keys(live).forEach(function (k) {
+      const g = live[k];
+      if (!g) return;
+      known++;
+      if (g.completed !== true) unfinished++;
+    });
+  } catch (e) { }
+
+  if (pastEnd && known > 0 && unfinished === 0) return { state: 'final', label: 'Final' };
+  //  Past its date but the feed still shows a game running: say so
+  //  rather than picking one of the two answers and being wrong.
+  if (pastEnd && unfinished > 0) return { state: 'finishing', label: 'Finishing' };
+  //  Past its date with no game data at all. The schedule is the only
+  //  witness, and it says the event is done.
+  if (pastEnd) return { state: 'final', label: 'Final' };
+
+  return { state: 'underway', label: 'Underway' };
+}
+
 function renderTournamentBanner() {
   const banner = document.getElementById('tournamentBanner');
   if (!banner) return;
@@ -5991,13 +6094,31 @@ function renderTournamentBanner() {
       '<div class="tb-meta">' + esc(t.dates) + (t.location ? ' · ' + esc(t.location) : '') + '</div>' +
       '</div>' +
       '<div class="tb-right">' +
-      (away ? '<span class="tb-countdown">' + away + '</span>' : '<span class="tb-countdown tb-live">Underway</span>') +
+      //  Was: started, therefore "Underway", forever.
+      (function () {
+        const st = tournamentStatus(t);
+        if (st.state === 'upcoming') return '<span class="tb-countdown">' + esc(st.label) + '</span>';
+        if (st.state === 'final') return '<span class="tb-countdown tb-final">Final</span>';
+        if (st.state === 'finishing') return '<span class="tb-countdown tb-live">Finishing</span>';
+        return '<span class="tb-countdown tb-live">Underway</span>';
+      })() +
+      /*  A finished event that was never closed out leaves no season
+          record at all — the trophy case stays empty and the result
+          is lost when the next tournament is chosen. Offering it here,
+          at the moment the banner says Final, is the only prompt a
+          commissioner gets. */
+      ((isCom && tournamentStatus(t).state === 'final' &&
+        !(state.seasonHistory && state.seasonHistory[t.id]) &&
+        Object.keys(state.drafted || {}).length)
+          ? '<button class="tb-action-btn tb-closeout" id="tbCloseOutBtn">Close out</button>' : '') +
       (isCom ? '<button class="tb-action-btn tb-change" id="tbSelectBtn">Change</button>' : '') +
       '</div>';
   }
 
   const btn = banner.querySelector('#tbSelectBtn');
   if (btn) btn.addEventListener('click', openTournamentSelector);
+  const co = banner.querySelector('#tbCloseOutBtn');
+  if (co) co.addEventListener('click', closeOutTournament);
 }
 
 function _tournDaysAway(ms) {

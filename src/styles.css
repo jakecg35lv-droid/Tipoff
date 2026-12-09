@@ -13895,3 +13895,22 @@ select:focus {
   .mt-head { padding: 14px 16px; }
   .mt-total { font-size: 25px; }
 }
+
+/*  Tournament banner: Final vs Underway.
+    "Underway" is a live state and earns the warm colour. A finished
+    event should read as settled, not as something still happening —
+    the whole complaint was an event calling itself live a week after
+    it ended. Muted, with a tick, so the difference is legible at a
+    glance rather than only on reading the word. */
+.tb-countdown.tb-final {
+  background: rgba(120, 190, 140, .14);
+  color: #7fcf9a;
+  border: 1px solid rgba(120, 190, 140, .3);
+}
+.tb-countdown.tb-final::before { content: "\2713\00a0"; }
+.tb-action-btn.tb-closeout {
+  background: var(--accent, #f0883e);
+  color: #10161f;
+  font-weight: 700;
+  border-color: transparent;
+}
