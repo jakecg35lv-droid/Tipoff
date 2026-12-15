@@ -4485,13 +4485,128 @@ function updateChatBadge() {
   badge.textContent = unread > 9 ? '9+' : unread || '';
   badge.style.display = unread > 0 ? 'flex' : 'none';
 }
+/* ══════════════════════════════════════════════════════════
+   CHAT MODERATION  —  block and filter
+   ══════════════════════════════════════════════════════════
+   App Store Review Guideline 1.2 requires three things of any app
+   with user-generated content, and the app had exactly one of them:
+
+     report objectionable content          — built
+     BLOCK abusive users                   — missing
+     filter objectionable material         — missing
+
+   Missing either of the last two is one of the most common UGC
+   rejections there is, and the fix is not a nicety: a league is eight
+   people who know each other, right up until it isn't.
+
+   Blocks are stored per ACCOUNT, not per league. Someone you have
+   blocked stays blocked when you join their next league, which is the
+   behaviour a person expects and the opposite of what per-league
+   storage would give them.
+══════════════════════════════════════════════════════════ */
+const BLOCK_KEY = 'mmfantasy-blocked';
+
+function getBlockedSenders() {
+  try {
+    const raw = localStorage.getItem(BLOCK_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr.filter(Boolean) : [];
+  } catch (e) { return []; }
+}
+
+function _normSender(n) { return String(n || '').trim().toLowerCase(); }
+
+function isBlocked(name) {
+  const n = _normSender(name);
+  return !!n && getBlockedSenders().some(function (b) { return _normSender(b) === n; });
+}
+
+function blockSender(name) {
+  const clean = String(name || '').trim();
+  if (!clean) return;
+  //  Blocking yourself would hide your own messages with no obvious
+  //  way back, so it is refused rather than quietly allowed.
+  const me = (getSession() || {}).name;
+  if (_normSender(clean) === _normSender(me)) { toast('You cannot block yourself.', 'error'); return; }
+  if (isBlocked(clean)) return;
+
+  const list = getBlockedSenders();
+  list.push(clean);
+  try { localStorage.setItem(BLOCK_KEY, JSON.stringify(list)); } catch (e) { }
+  try { track('user_blocked', {}); } catch (e) { }
+  toast(clean + ' blocked. You will not see their messages.', 'success');
+  try { renderChat(); } catch (e) { }
+  try { renderRpChat(); } catch (e) { }
+  try { renderBlockedList(); } catch (e) { }
+}
+
+function unblockSender(name) {
+  const list = getBlockedSenders().filter(function (b) { return _normSender(b) !== _normSender(name); });
+  try { localStorage.setItem(BLOCK_KEY, JSON.stringify(list)); } catch (e) { }
+  toast(String(name) + ' unblocked.', 'info');
+  try { renderChat(); } catch (e) { }
+  try { renderBlockedList(); } catch (e) { }
+  try { renderRpChat(); } catch (e) { }
+}
+
+/*  ── The filter ──────────────────────────────────────────
+    A deliberately small list of slurs and hard profanity, matched on
+    word boundaries so it cannot mangle innocent words — the classic
+    failure here is a filter that cannot say "Scunthorpe" or "class".
+
+    This is not content moderation and does not pretend to be. It is
+    the filtering mechanism the guideline asks for, applied to the
+    worst of it, with reporting and blocking carrying the rest. A
+    masked word still reads as having been said, which matters: the
+    message is not silently rewritten into something the sender did
+    not write, it is visibly censored.                               */
+const FILTER_WORDS = [
+  'fuck', 'shit', 'bitch', 'cunt', 'asshole', 'bastard', 'dick',
+  'nigger', 'nigga', 'faggot', 'fag', 'retard', 'retarded', 'spic',
+  'chink', 'kike', 'wetback', 'tranny', 'whore', 'slut', 'rape'
+];
+const _FILTER_RE = new RegExp('\\b(' + FILTER_WORDS.join('|') + ')(s|es|ed|ing|er)?\\b', 'gi');
+
+function filterText(text) {
+  return String(text == null ? '' : text).replace(_FILTER_RE, function (m) {
+    return m[0] + '*'.repeat(Math.max(1, m.length - 1));
+  });
+}
+
+//  Settings: the blocked list has to be reviewable and reversible.
+//  A block with no way to undo it is its own support ticket.
+function renderBlockedList() {
+  const el = document.getElementById('blockedList');
+  if (!el) return;
+  const list = getBlockedSenders();
+  const row = document.getElementById('blockedRow');
+  if (row) row.style.display = list.length ? '' : 'none';
+  if (!list.length) { el.innerHTML = ''; return; }
+  el.innerHTML = list.map(function (n) {
+    return '<div class="blk-row"><span class="blk-name">' + esc(n) + '</span>' +
+      '<button type="button" class="set-row-btn" data-unblock="' + esc(n) + '">Unblock</button></div>';
+  }).join('');
+  if (!el._wired) {
+    el._wired = true;
+    el.addEventListener('click', function (e) {
+      const b = e.target.closest && e.target.closest('[data-unblock]');
+      if (b) { e.preventDefault(); unblockSender(b.getAttribute('data-unblock')); }
+    });
+  }
+}
+
 function renderChat() {
   const container = document.getElementById('chatMessages');
   if (!container) return;
   const session = getSession();
   const me = session ? session.name : '';
   const hidden = getHiddenChatIds();
-  const messages = getChatMessages().filter(m => m && hidden.indexOf(m.id) === -1);
+  //  Blocked senders disappear entirely rather than showing a
+  //  "message hidden" stub. A stub is a reminder, and someone who
+  //  blocked a person asked not to be reminded of them.
+  const messages = getChatMessages()
+    .filter(m => m && hidden.indexOf(m.id) === -1)
+    .filter(m => !isBlocked(m.sender));
 
   if (!messages.length) {
     container.innerHTML = '<div class="chat-empty">No messages yet. Say something to the league.</div>';
@@ -4508,10 +4623,14 @@ function renderChat() {
     //  for on a phone when they are already upset.
     const act = isMe
       ? '<button type="button" class="chat-act" data-chat-del="' + esc(msg.id) + '" aria-label="Delete your message">Delete</button>'
-      : '<button type="button" class="chat-act" data-chat-report="' + esc(msg.id) + '" aria-label="Report this message">Report</button>';
+      : '<button type="button" class="chat-act" data-chat-report="' + esc(msg.id) + '" aria-label="Report this message">Report</button>' +
+        '<button type="button" class="chat-act" data-chat-block="' + esc(msg.sender) + '" aria-label="Block this person">Block</button>';
     return '<div class="chat-msg ' + (isMe ? 'chat-msg-mine' : 'chat-msg-theirs') + '">' +
       (!isMe ? '<div class="chat-sender">' + esc(msg.sender) + '</div>' : '') +
-      '<div class="chat-bubble ' + (isMe ? 'mine' : 'theirs') + '">' + esc(msg.text) + '</div>' +
+      //  Filtered on the way IN as well as on the way out. Messages
+      //  written before the filter existed are still stored raw, and
+      //  this is the only thing standing between them and the screen.
+      '<div class="chat-bubble ' + (isMe ? 'mine' : 'theirs') + '">' + esc(filterText(msg.text)) + '</div>' +
       '<div class="chat-time">' + date + ' · ' + time + ' ' + act + '</div>' +
       '</div>';
   }).join('');
@@ -4527,7 +4646,15 @@ function renderChat() {
       const del = e.target.closest && e.target.closest('[data-chat-del]');
       if (del) { e.preventDefault(); deleteChatMessage(del.getAttribute('data-chat-del')); return; }
       const rep = e.target.closest && e.target.closest('[data-chat-report]');
-      if (rep) { e.preventDefault(); reportChatMessage(rep.getAttribute('data-chat-report')); }
+      if (rep) { e.preventDefault(); reportChatMessage(rep.getAttribute('data-chat-report')); return; }
+      const blk = e.target.closest && e.target.closest('[data-chat-block]');
+      if (blk) {
+        e.preventDefault();
+        const who = blk.getAttribute('data-chat-block');
+        if (confirm('Block ' + who + '?\n\nYou will stop seeing their messages in every league. You can undo this in Settings.')) {
+          blockSender(who);
+        }
+      }
     });
   }
 }
@@ -4537,7 +4664,9 @@ function sendChatMessage() {
   if (!text || !state.leagueId) return;
   const session = getSession();
   const msgs = getChatMessages();
-  msgs.push({ id: Date.now().toString(), sender: session ? session.name : 'Anonymous', text, timestamp: Date.now() });
+  //  Stored already filtered, so the message is the same for
+  //  everyone and a later client with no filter cannot un-censor it.
+  msgs.push({ id: Date.now().toString(), sender: session ? session.name : 'Anonymous', text: filterText(text), timestamp: Date.now() });
   saveChatMessages(msgs);
   if (input) input.value = '';
   renderChat();
@@ -10796,6 +10925,7 @@ function refreshSettingsPage() {
   try { syncAccountUI(); } catch (e) { console.warn('syncAccountUI', e); }
   try { renderMyLeagues(); } catch (e) { console.warn('renderMyLeagues', e); }
   try { syncAccentUI(); } catch (e) { console.warn('syncAccentUI', e); }
+  try { renderBlockedList(); } catch (e) { console.warn('renderBlockedList', e); }
 }
 
 function refreshProfilePage() {

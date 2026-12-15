@@ -13914,3 +13914,16 @@ select:focus {
   font-weight: 700;
   border-color: transparent;
 }
+
+/*  Blocked people list in Settings. Apple 1.2 requires blocking to be
+    undoable, which means it has to be somewhere a person can find it
+    when they have calmed down. */
+.blk-list { display: flex; flex-direction: column; gap: 8px; width: 100%; margin-top: 10px; }
+.blk-row {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; padding: 10px 12px;
+  background: var(--panel-2, rgba(255,255,255,.03));
+  border: 1px solid var(--line); border-radius: 10px;
+}
+.blk-name { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.set-row.set-row-col { flex-direction: column; align-items: flex-start; }
