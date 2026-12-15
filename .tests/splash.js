@@ -94,6 +94,21 @@ function loadSync() {
     .replace(/^window\.[\s\S]*?^\};$/gm, '')
     .replace(/^window\.[^\n]*;$/gm, '');
   const dom = makeDom();
+  /*  The slice now contains a document-level listener at module
+      scope (the delegated feedback button, v283). It runs the moment
+      this is evaluated, and the fake had no addEventListener — so
+      the suite died with a TypeError before its first assertion.
+
+      It went unnoticed because the shell loop that ran these only
+      inspected the LAST line of output for the word FAIL, and a
+      crash's last line is a stack frame. tools/run-tests.mjs checks
+      the exit code instead, which is how this surfaced.
+
+      Recorded rather than silently absorbed, so a listener that
+      stops being registered is still visible to a test.           */
+  dom.addEventListener = function (type, fn) {
+    (dom._listeners = dom._listeners || []).push({ type: type, fn: fn });
+  };
   const fn = new Function('document', src + '\nreturn { sync: _syncLeagueEmptyState, has: _hasSeasonCard };');
   const api = fn(dom);
   api.dom = dom;

@@ -1,0 +1,128 @@
+# ══════════════════════════════════════════════════════════
+#  Tipoff Fantasy — iOS build on Codemagic's macOS machines
+# ══════════════════════════════════════════════════════════
+#  Xcode only runs on macOS and there is no Apple-sanctioned way
+#  around that. This is how the build happens anyway from a Windows
+#  machine: push to the repo, Codemagic builds and signs on a Mac it
+#  owns, and uploads to App Store Connect. Nothing in the loop needs
+#  a Mac on this desk.
+#
+#  BEFORE THE FIRST RUN, three things must exist. None can be done
+#  from here:
+#    1. App Store Connect → Users and Access → Integrations →
+#       App Store Connect API → a key with the App Manager role.
+#       Download the .p8 ONCE; Apple will not show it again.
+#    2. Codemagic → Teams → Integrations → App Store Connect →
+#       add that key. The name you give it goes in `app_store_connect`
+#       below and must match exactly.
+#    3. The bundle id com.tipofffantasy.app registered in the Apple
+#       Developer portal, and an app record created in App Store
+#       Connect. Codemagic can fetch provisioning profiles, but it
+#       cannot invent the app record.
+# ══════════════════════════════════════════════════════════
+
+workflows:
+  ios-release:
+    name: Tipoff Fantasy iOS
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+
+    integrations:
+      #  Must match the key name set in Codemagic's team integrations.
+      #  A mismatch fails late, during signing, with an error that
+      #  reads like a certificate problem rather than a typo.
+      app_store_connect: Tipoff ASC Key
+
+    environment:
+      vars:
+        BUNDLE_ID: "com.tipofffantasy.app"
+        XCODE_WORKSPACE: "ios/App/App.xcworkspace"
+        XCODE_SCHEME: "App"
+        #  Numeric Apple ID of the app record in App Store Connect
+        #  (not the bundle id). Needed to look up the last build
+        #  number so this one can be incremented past it.
+        APP_STORE_APPLE_ID: 0000000000
+      node: 20
+      xcode: latest
+      cocoapods: default
+
+    triggering:
+      events:
+        - tag
+      #  Tags only, deliberately. Every push building and uploading
+      #  would burn build minutes and fill App Store Connect with
+      #  junk builds. Ship by tagging: git tag v1.0.0 && git push --tags
+      tag_patterns:
+        - pattern: 'v*'
+          include: true
+
+    scripts:
+      - name: Install dependencies
+        script: npm ci || npm install
+
+      - name: Run the test suite
+        #  The same 40 suites that guard the web build. A broken
+        #  build should fail here, in two minutes, rather than in
+        #  App Review a week later.
+        script: node tools/run-tests.mjs
+
+      - name: Build the web bundle
+        #  Produces www/. Fails loudly if index.html references an
+        #  asset that did not get copied, which on a device would
+        #  otherwise be a blank white screen with no way to debug it
+        #  from Windows.
+        script: npm run build
+
+      - name: Add the iOS platform if it is not committed
+        script: |
+          if [ ! -d "ios/App" ]; then
+            npx cap add ios
+          fi
+          npx cap sync ios
+
+      - name: Set the bundle id
+        script: |
+          cd ios/App
+          agvtool new-version -all $(($(date +%s) / 60)) || true
+
+      - name: Fetch signing files
+        script: |
+          app-store-connect fetch-signing-files "$BUNDLE_ID" \
+            --type IOS_APP_STORE --create
+
+      - name: Use the fetched profiles
+        script: |
+          keychain initialize
+          keychain add-certificates
+          xcode-project use-profiles
+
+      - name: Increment the build number
+        script: |
+          LATEST=$(app-store-connect get-latest-app-store-build-number "$APP_STORE_APPLE_ID" || echo 0)
+          cd ios/App
+          agvtool new-version -all $(($LATEST + 1))
+
+      - name: Build the ipa
+        script: |
+          xcode-project build-ipa \
+            --workspace "$XCODE_WORKSPACE" \
+            --scheme "$XCODE_SCHEME"
+
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+
+    publishing:
+      email:
+        recipients:
+          - admin@tipofffantasy.com
+        notify:
+          success: true
+          failure: true
+      app_store_connect:
+        auth: integration
+        #  TestFlight only. `submit_to_app_store` would push straight
+        #  into review, and the first few builds will not be ready
+        #  for that — install on a real device first.
+        submit_to_testflight: true
+        submit_to_app_store: false
