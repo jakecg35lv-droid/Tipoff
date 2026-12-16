@@ -12,3 +12,14 @@ ios/App/App.xcodeproj/xcuserdata/
 *.ipa
 *.dSYM.zip
 .DS_Store
+
+# Orphaned inodes left by the FUSE mount when a file is rewritten
+# while another process holds it open. They are stale copies of real
+# source files, they are not deleted automatically, and `git add -A`
+# will happily commit 200KB of them into a public repo. Two reached
+# origin on 15 Dec 2026 before this line existed.
+.fuse_hidden*
+**/.fuse_hidden*
+
+# Editor settings are per-machine, not per-project.
+.vscode/
